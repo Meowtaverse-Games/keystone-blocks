@@ -50,6 +50,11 @@ fn write_statements(
                 write_body(out, body, depth, visible);
                 out.push_str(&format!("{indent}}}\n"));
             }
+            Statement::While(Expr::Boolean(true), body) => {
+                out.push_str(&format!("{indent}loop {{\n"));
+                write_body(out, body, depth, visible);
+                out.push_str(&format!("{indent}}}\n"));
+            }
             Statement::While(cond, body) => {
                 out.push_str(&format!("{indent}while {} {{\n", expr(cond)));
                 write_body(out, body, depth, visible);
@@ -613,6 +618,10 @@ impl Parser {
                 let cond = self.expr()?;
                 Ok(Statement::While(cond, self.block()?))
             }
+            "loop" => {
+                self.pos += 1;
+                Ok(Statement::While(Expr::Boolean(true), self.block()?))
+            }
             "for" => {
                 self.pos += 1;
                 let counter = self.variable_name()?;
@@ -1067,7 +1076,9 @@ print("done");
             "for i in 0..=3 { }",
             "for i in 1..3 { }",
             "let _x = 1;",
-            "loop { move(\"up\"); }",
+            "loop { move(\"up\"); break; }",
+            "loop { continue; }",
+            "loop move(\"up\");",
             "fn go() { move(\"up\"); }",
             "turn(\"left\");",
             "let r = rand(3);",
@@ -1165,6 +1176,89 @@ print("done");
             .run(code)
             .unwrap_or_else(|err| panic!("Rhai rejected the written code: {err}\n{code}"));
         printed.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn loop_reads_as_while_true_and_while_true_writes_as_loop() {
+        let forever = parse("while true\n  move up\n  sleep 1\nend").unwrap();
+        let written = "loop {\n    move(\"up\");\n    sleep(1);\n}\n";
+
+        assert_eq!(statements_to_rhai(&forever), written);
+        assert_eq!(parse_rhai(written).unwrap().statements, forever);
+        assert_eq!(
+            parse_rhai("while true { move(\"up\"); sleep(1); }")
+                .unwrap()
+                .statements,
+            forever
+        );
+    }
+
+    #[test]
+    fn only_a_plain_true_condition_becomes_loop() {
+        for keystone in [
+            "while true and is_touched()\n  move up\nend",
+            "while not false\n  move up\nend",
+            "while is_touched()\n  move up\nend",
+        ] {
+            let code = statements_to_rhai(&parse(keystone).unwrap());
+            assert!(
+                code.starts_with("while "),
+                "{keystone:?} was written as {code}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_games_rhai_hint_loops_read_as_blocks() {
+        for hint in [
+            "loop {\n    move(\"up\");\n}",
+            "loop {\n    move(\"up\");\n    sleep(1);\n}",
+            "loop {\n    if is_touched() {\n        move(\"right\");\n    }\n}",
+        ] {
+            let blocks = parse_rhai(hint)
+                .unwrap_or_else(|err| panic!("{hint:?} should read as blocks: {err}"))
+                .statements;
+            assert_eq!(statements_to_rhai(&blocks), format!("{hint}\n"));
+        }
+    }
+
+    #[test]
+    fn nested_forever_loops_keep_their_place() {
+        let blocks = parse("loop 2\n  while true\n    move up\n  end\nend").unwrap();
+        let code = statements_to_rhai(&blocks);
+
+        assert_eq!(
+            code,
+            "for i in 0..2 {\n    loop {\n        move(\"up\");\n    }\n}\n"
+        );
+        assert_eq!(parse_rhai(&code).unwrap().statements, blocks);
+    }
+
+    #[test]
+    fn real_rhai_repeats_a_written_loop() {
+        let code = statements_to_rhai(&parse("while true\n  print \"tick\"\nend").unwrap());
+        let printed = Arc::new(Mutex::new(Vec::new()));
+        let mut engine = rhai::Engine::new();
+        let sink = printed.clone();
+        engine.on_print(move |text| sink.lock().unwrap().push(text.to_string()));
+        engine.set_max_operations(200);
+
+        let result = engine.run(&code);
+
+        assert!(
+            matches!(
+                result.as_ref().map_err(|err| &**err),
+                Err(rhai::EvalAltResult::ErrorTooManyOperations(_))
+            ),
+            "{code} should run until stopped, got {result:?}"
+        );
+        let printed = printed.lock().unwrap();
+        assert!(
+            printed.len() > 2,
+            "{code} ran its body {} times",
+            printed.len()
+        );
+        assert!(printed.iter().all(|text| text == "tick"));
     }
 
     #[test]
