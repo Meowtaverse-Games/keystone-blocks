@@ -285,9 +285,15 @@ mod tests {
             }
         );
         assert!(matches!(
-            inspect_code("loop { }", CodeLanguage::Rhai),
+            inspect_code("fn go() { }", CodeLanguage::Rhai),
             CodeInspection::Unrepresentable(_)
         ));
+        assert_eq!(
+            inspect_code("loop { }", CodeLanguage::Rhai),
+            CodeInspection::Representable {
+                has_comments: false
+            }
+        );
         assert_eq!(
             inspect_code("move up", CodeLanguage::Keystone),
             CodeInspection::Representable {
