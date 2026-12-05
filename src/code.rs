@@ -1,6 +1,7 @@
 use keystone_lang::{Direction, Error, Expr, Op, Statement, UnaryOp, parse};
 
 use crate::rhai::{expr_to_rhai, is_rhai_variable_name, parse_rhai, statements_to_rhai};
+use crate::text::Message;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum CodeLanguage {
@@ -14,7 +15,7 @@ pub(crate) struct ParsedCode {
     pub has_comments: bool,
 }
 
-pub(crate) fn parse_code(code: &str, language: CodeLanguage) -> Result<ParsedCode, String> {
+pub(crate) fn parse_code(code: &str, language: CodeLanguage) -> Result<ParsedCode, Message> {
     match language {
         CodeLanguage::Keystone => parse(code)
             .map(|statements| ParsedCode {
@@ -36,17 +37,17 @@ pub(crate) fn generate_code(statements: &[Statement], language: CodeLanguage) ->
     }
 }
 
-pub(crate) fn format_error(err: &Error) -> String {
-    match err {
+pub(crate) fn format_error(err: &Error) -> Message {
+    Message::untranslated(match err {
         Error::SyntaxError { messages } => messages.join("\n"),
         other => format!("{other:?}"),
-    }
+    })
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum CodeInspection {
     Representable { has_comments: bool },
-    Unrepresentable(String),
+    Unrepresentable(Message),
 }
 
 pub fn inspect_code(code: &str, language: CodeLanguage) -> CodeInspection {
@@ -157,55 +158,51 @@ impl ToCode for Expr {
     }
 }
 
-pub fn expr_value_problem(expr: &Expr, language: CodeLanguage) -> Option<&'static str> {
+pub fn expr_value_problem(expr: &Expr, language: CodeLanguage) -> Option<Message> {
     if language == CodeLanguage::Rhai {
         return rhai_expr_value_problem(expr);
     }
     if let Expr::String(s) = expr
         && s.contains('"')
     {
-        return Some("Text can't contain \".");
+        return Some(Message::new("vpl-problem-text-quote"));
     }
     let code = format!("print {}", expr.to_code());
     if matches!(parse(&code), Ok(stmts) if stmts == [Statement::Print(expr.clone())]) {
         return None;
     }
     Some(match expr {
-        Expr::Var(_) => NAME_PROBLEM,
-        _ => "This value can't be written as code.",
+        Expr::Var(_) => Message::new("vpl-problem-name"),
+        _ => Message::new("vpl-problem-value"),
     })
 }
 
-fn rhai_expr_value_problem(expr: &Expr) -> Option<&'static str> {
+fn rhai_expr_value_problem(expr: &Expr) -> Option<Message> {
     match expr {
         Expr::String(s) if s.contains('"') || s.contains('\\') => {
-            Some("Text can't contain \" or \\.")
+            Some(Message::new("vpl-problem-text-quote-backslash"))
         }
         Expr::Var(name) => var_name_problem(name, CodeLanguage::Rhai),
         _ => {
             let code = format!("print({});", expr_to_rhai(expr));
             match parse_rhai(&code) {
                 Ok(program) if program.statements == [Statement::Print(expr.clone())] => None,
-                _ => Some("This value can't be written as code."),
+                _ => Some(Message::new("vpl-problem-value")),
             }
         }
     }
 }
 
-pub fn var_name_problem(name: &str, language: CodeLanguage) -> Option<&'static str> {
+pub fn var_name_problem(name: &str, language: CodeLanguage) -> Option<Message> {
     if language == CodeLanguage::Rhai {
-        return (!is_rhai_variable_name(name)).then_some(RHAI_NAME_PROBLEM);
+        return (!is_rhai_variable_name(name)).then(|| Message::new("vpl-problem-name-rhai"));
     }
     let code = format!("{name} = 0");
     match parse(&code) {
         Ok(stmts) if stmts == [Statement::Let(name.to_string(), Expr::Uint(0))] => None,
-        _ => Some(NAME_PROBLEM),
+        _ => Some(Message::new("vpl-problem-name")),
     }
 }
-
-const RHAI_NAME_PROBLEM: &str = "Use letters, digits and _ for names (starting with a letter), and avoid Rhai keywords such as let, if or fn.";
-
-const NAME_PROBLEM: &str = "Use letters, digits and _ for names (not starting with a digit), and avoid reserved words such as if, move or forward.";
 
 pub fn statements_to_string(statements: &[Statement], indent_level: usize) -> String {
     let mut code = String::new();

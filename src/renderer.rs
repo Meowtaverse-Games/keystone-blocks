@@ -1,4 +1,5 @@
 use crate::code::{CodeLanguage, expr_value_problem, var_name_problem};
+use crate::text::Message;
 use crate::utils::{ELSE_BRANCH, disallowed_in_stmt, get_stmt_info};
 use crate::{colorizer::*, utils::is_type_compatible};
 use bevy_egui::egui;
@@ -77,7 +78,12 @@ fn fitted_text_edit(ui: &mut egui::Ui, text: &mut String) -> egui::Response {
     )
 }
 
-fn mark_problem(ui: &egui::Ui, response: egui::Response, problem: Option<&str>) {
+fn mark_problem(
+    ui: &egui::Ui,
+    response: egui::Response,
+    problem: Option<Message>,
+    cx: &BlockContext,
+) {
     if let Some(problem) = problem {
         ui.painter().rect_stroke(
             response.rect.expand(1.0),
@@ -85,7 +91,7 @@ fn mark_problem(ui: &egui::Ui, response: egui::Response, problem: Option<&str>) 
             egui::Stroke::new(2.0, colors::ERROR),
             egui::StrokeKind::Outside,
         );
-        response.on_hover_text(problem);
+        response.on_hover_text(problem.show(cx.texts));
     }
 }
 
@@ -177,7 +183,7 @@ fn statement_block(
                                     ui.set_min_height(ui.spacing().interact_size.y);
                                     unselectable_label(
                                         ui,
-                                        egui::RichText::new("Else")
+                                        egui::RichText::new(cx.text("vpl-block-else"))
                                             .color(colors::TEXT_WHITE)
                                             .strong(),
                                     );
@@ -337,7 +343,7 @@ pub fn block_list(
         let rect = response.rect;
         ui.add_space(BLOCK_GAP);
 
-        mark_disallowed(ui, stmt, header_rect, block_id, allowed);
+        mark_disallowed(ui, stmt, header_rect, block_id, allowed, cx);
 
         if drop_target.is_none()
             && let Some((pos, payload)) = &dragged
@@ -382,7 +388,7 @@ pub fn block_list(
         }
     }
 
-    render_bottom_drop_zone(ui, current_blocks, &current_path, drop_target, dragged);
+    render_bottom_drop_zone(ui, current_blocks, &current_path, drop_target, dragged, cx);
 }
 
 fn mark_disallowed(
@@ -391,6 +397,7 @@ fn mark_disallowed(
     header_rect: egui::Rect,
     block_id: egui::Id,
     allowed: Option<&HashSet<String>>,
+    cx: &BlockContext,
 ) {
     let commands = disallowed_in_stmt(stmt, allowed);
     if commands.is_empty() {
@@ -404,7 +411,11 @@ fn mark_disallowed(
         egui::StrokeKind::Outside,
     );
     ui.interact(rect, block_id.with("disallowed"), egui::Sense::hover())
-        .on_hover_text(format!("This stone can't use: {}", commands.join(", ")));
+        .on_hover_text(
+            Message::new("vpl-not-allowed")
+                .with("commands", commands.join(", "))
+                .show(cx.texts),
+        );
 }
 
 fn render_statement_header(
@@ -433,7 +444,7 @@ fn render_statement_header(
                 &[Type::Float, Type::Uint],
                 cx,
             );
-            white_label(ui, "sec");
+            white_label(ui, &cx.text("vpl-block-seconds"));
         }
         Statement::Move(expr) => {
             expr_slot(ui, expr, block_id.with("move_expr"), &[Type::Direction], cx);
@@ -456,7 +467,7 @@ fn render_statement_header(
         Statement::Let(name, expr) => {
             get_slot_frame().show(ui, |ui| {
                 let response = fitted_text_edit(ui, name);
-                mark_problem(ui, response, var_name_problem(name, cx.language));
+                mark_problem(ui, response, var_name_problem(name, cx.language), cx);
             });
             unselectable_label(
                 ui,
@@ -475,7 +486,7 @@ fn render_statement_header(
         }
         Statement::Loop(expr, _) => {
             expr_slot(ui, expr, block_id.with("loop_count"), &[Type::Uint], cx);
-            white_label(ui, "times");
+            white_label(ui, &cx.text("vpl-block-times"));
         }
         Statement::While(cond, _) => {
             expr_slot(ui, cond, block_id.with("while_cond"), &[Type::Boolean], cx);
@@ -489,6 +500,7 @@ fn render_bottom_drop_zone(
     current_path: &[usize],
     drop_target: &mut Option<DropTarget>,
     dragged: Option<(egui::Pos2, std::sync::Arc<DraggedBlock>)>,
+    cx: &BlockContext,
 ) {
     let size = if current_path.is_empty() {
         egui::vec2(ui.available_width(), ui.available_height().max(140.0))
@@ -504,7 +516,7 @@ fn render_bottom_drop_zone(
         ui.painter().text(
             rect.left_top() + egui::vec2(4.0, 8.0),
             egui::Align2::LEFT_TOP,
-            "Drag blocks here",
+            cx.text("vpl-drop-here"),
             egui::TextStyle::Body.resolve(ui.style()),
             ui.visuals().weak_text_color(),
         );
@@ -643,7 +655,7 @@ fn expr_contents(ui: &mut egui::Ui, expr: &mut Expr, slot_id: egui::Id, cx: &Blo
     match expr {
         Expr::Var(name) => {
             let response = fitted_text_edit(ui, name);
-            mark_problem(ui, response, expr_value_problem(expr, cx.language));
+            mark_problem(ui, response, expr_value_problem(expr, cx.language), cx);
         }
 
         Expr::Uint(v) => {
@@ -662,12 +674,12 @@ fn expr_contents(ui: &mut egui::Ui, expr: &mut Expr, slot_id: egui::Id, cx: &Blo
 
         Expr::Float(v) => {
             let response = ui.add(egui::DragValue::new(v).speed(0.1).range(0.0..=f64::MAX));
-            mark_problem(ui, response, expr_value_problem(expr, cx.language));
+            mark_problem(ui, response, expr_value_problem(expr, cx.language), cx);
         }
 
         Expr::String(s) => {
             let response = fitted_text_edit(ui, s);
-            mark_problem(ui, response, expr_value_problem(expr, cx.language));
+            mark_problem(ui, response, expr_value_problem(expr, cx.language), cx);
         }
 
         Expr::Boolean(b) => {

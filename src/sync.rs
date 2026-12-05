@@ -1,12 +1,13 @@
 use crate::code::{CodeLanguage, generate_code, parse_code};
 use crate::structs::VplState;
+use crate::text::Message;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum CodeSyncStatus {
     #[default]
     NotLoaded,
     Synced,
-    SyntaxError(String),
+    SyntaxError(Message),
 }
 
 #[derive(Default)]
@@ -16,7 +17,7 @@ pub(crate) struct CodeSync {
     code: String,
     generated: String,
     status: CodeSyncStatus,
-    write_error: Option<String>,
+    write_error: Option<Message>,
 }
 
 impl VplState {
@@ -45,8 +46,8 @@ impl VplState {
         &self.sync.status
     }
 
-    pub fn write_error(&self) -> Option<&str> {
-        self.sync.write_error.as_deref()
+    pub fn write_error(&self) -> Option<&Message> {
+        self.sync.write_error.as_ref()
     }
 
     pub(crate) fn sync_from_code(&mut self, source_id: usize, code: &str) {
@@ -71,7 +72,7 @@ impl VplState {
 
         let check = match parse_code(&generated, self.language) {
             Ok(parsed) if parsed.statements == self.blocks => Ok(()),
-            Ok(_) => Err("The generated code doesn't match the blocks.".to_string()),
+            Ok(_) => Err(Message::new("vpl-problem-mismatch")),
             Err(message) => Err(message),
         };
         if let Err(message) = check {
@@ -237,7 +238,7 @@ mod tests {
         let mut state = rhai_state(&code);
         assert!(matches!(
             state.sync_status(),
-            CodeSyncStatus::SyntaxError(message) if message.contains("fn")
+            CodeSyncStatus::SyntaxError(message) if message.to_string().contains("fn")
         ));
         assert!(!state.write_back(&mut code));
         assert_eq!(code, "fn go() { move(\"up\"); }");
