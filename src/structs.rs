@@ -6,6 +6,7 @@ use keystone_lang::{Expr, Statement, Type, TypeContext};
 
 use crate::code::CodeLanguage;
 use crate::sync::CodeSync;
+use crate::text::Texts;
 
 #[derive(Clone, Debug)]
 pub enum DraggedBlock {
@@ -41,9 +42,16 @@ pub struct VplState {
     pub(crate) sync: CodeSync,
 }
 
-pub(crate) struct BlockContext {
+pub(crate) struct BlockContext<'a> {
     pub type_ctx: TypeContext,
     pub language: CodeLanguage,
+    pub texts: &'a dyn Texts,
+}
+
+impl BlockContext<'_> {
+    pub fn text(&self, key: &'static str) -> String {
+        crate::text::show(self.texts, key)
+    }
 }
 
 impl Default for VplState {

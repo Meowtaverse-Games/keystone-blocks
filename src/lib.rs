@@ -5,6 +5,7 @@ mod rhai;
 
 mod structs;
 mod sync;
+mod text;
 mod utils;
 use std::collections::HashSet;
 
@@ -18,6 +19,7 @@ use renderer as render;
 pub use structs::VplState;
 use structs::*;
 pub use sync::CodeSyncStatus;
+pub use text::{ENGLISH, English, Message, Texts};
 use utils::*;
 
 pub struct VisualProgrammingPlugin;
@@ -28,10 +30,15 @@ impl Plugin for VisualProgrammingPlugin {
 }
 
 pub fn show_vpl_contents(ui: &mut egui::Ui, state: &mut VplState) {
+    show_vpl_contents_in(ui, state, &English);
+}
+
+pub fn show_vpl_contents_in(ui: &mut egui::Ui, state: &mut VplState, texts: &dyn Texts) {
     state.type_ctx = TypeContext::new();
     let cx = BlockContext {
         type_ctx: state.type_ctx.clone(),
         language: state.language,
+        texts,
     };
 
     let rect = ui.available_rect_before_wrap().intersect(ui.clip_rect());
@@ -156,6 +163,7 @@ pub fn show_vpl_for_code(
     code: &mut String,
     allowed_commands: Option<&HashSet<String>>,
     language: CodeLanguage,
+    texts: &dyn Texts,
 ) -> bool {
     state.language = language;
     if state.allowed_commands.as_ref() != allowed_commands {
@@ -164,20 +172,20 @@ pub fn show_vpl_for_code(
     state.sync_from_code(source_id, code);
 
     if let CodeSyncStatus::SyntaxError(message) = state.sync_status() {
-        show_syntax_error(ui, message);
+        show_syntax_error(ui, &message.show(texts), texts);
         return false;
     }
 
     if let Some(message) = state.write_error() {
-        show_write_error(ui, message);
+        show_write_error(ui, &message.show(texts), texts);
     }
     let disallowed = disallowed_in_program(&state.blocks, state.allowed_commands.as_ref());
     if !disallowed.is_empty() {
-        show_disallowed_warning(ui, &disallowed);
+        show_disallowed_warning(ui, &disallowed, texts);
     }
 
     let had_error = state.write_error().is_some();
-    show_vpl_contents(ui, state);
+    show_vpl_contents_in(ui, state, texts);
     let written = state.write_back(code);
     if had_error != state.write_error().is_some() {
         ui.ctx().request_repaint();
@@ -185,38 +193,30 @@ pub fn show_vpl_for_code(
     written
 }
 
-fn show_write_error(ui: &mut egui::Ui, message: &str) {
+fn show_write_error(ui: &mut egui::Ui, message: &str, texts: &dyn Texts) {
     ui.label(
-        egui::RichText::new(
-            "⚠ Some blocks can't be turned into code, so your changes aren't saved yet. \
-             Fix the fields outlined in red.",
-        )
-        .color(colors::ERROR)
-        .strong(),
+        egui::RichText::new(text::show(texts, "vpl-write-error"))
+            .color(colors::ERROR)
+            .strong(),
     )
     .on_hover_text(egui::RichText::new(message).monospace());
     ui.add_space(4.0);
 }
 
-fn show_disallowed_warning(ui: &mut egui::Ui, commands: &[&str]) {
+fn show_disallowed_warning(ui: &mut egui::Ui, commands: &[&str], texts: &dyn Texts) {
+    let warning = Message::new("vpl-not-allowed-warning").with("commands", commands.join(", "));
     ui.label(
-        egui::RichText::new(format!(
-            "⚠ This stone can't use: {}. The program will fail to run until you remove the blocks outlined in red.",
-            commands.join(", ")
-        ))
-        .color(colors::ERROR)
-        .strong(),
+        egui::RichText::new(warning.show(texts))
+            .color(colors::ERROR)
+            .strong(),
     );
     ui.add_space(4.0);
 }
 
-fn show_syntax_error(ui: &mut egui::Ui, message: &str) {
+fn show_syntax_error(ui: &mut egui::Ui, message: &str, texts: &dyn Texts) {
     ui.vertical(|ui| {
-        ui.label(
-            egui::RichText::new("⚠ This code has a syntax error, so it can't be shown as blocks.")
-                .strong(),
-        );
-        ui.label("Fix it in the text editor (or clear the code) to edit it with blocks.");
+        ui.label(egui::RichText::new(text::show(texts, "vpl-syntax-error")).strong());
+        ui.label(text::show(texts, "vpl-syntax-error-hint"));
         ui.add_space(6.0);
         egui::ScrollArea::vertical()
             .id_salt("vpl_syntax_error_scroll")
@@ -268,27 +268,30 @@ fn default_palette(allowed: Option<&HashSet<String>>, language: CodeLanguage) ->
         Stmt(Statement::Place(Expr::Direction(Direction::Down))),
         Stmt(Statement::Print(Expr::String("hello".to_string()))),
         Stmt(Statement::Sleep(Expr::Float(1.0))),
-        Section("Variables & Events"),
+        Section("vpl-section-variables-events"),
         Stmt(Statement::Let("x".to_string(), Expr::Uint(1))),
         Stmt(Statement::Send(Expr::String("signal".to_string()))),
         Stmt(Statement::Receive(Expr::String("signal".to_string()))),
-        Section("Nest Blocks"),
+        Section("vpl-section-nest"),
         Stmt(Statement::If(if_cond.clone(), Vec::new(), None)),
         Stmt(Statement::If(if_cond, Vec::new(), Some(Vec::new()))),
         Stmt(Statement::Loop(Expr::Uint(3), Vec::new())),
         Stmt(Statement::While(Expr::Boolean(true), Vec::new())),
-        Section("Value Blocks (Expr)"),
-        SubSection("Literals"),
-        Value(Some("Boolean"), Expr::Boolean(true)),
-        Value(Some("Number"), Expr::Uint(0)),
-        Value(Some("Float"), Expr::Float(0.0)),
-        Value(Some("Text"), Expr::String("hello".to_string())),
-        Value(Some("Direction"), Expr::Direction(Direction::Forward)),
-        SubSection("Variables"),
-        Value(Some("Variable"), Expr::Var("x".to_string())),
-        SubSection("Operators"),
+        Section("vpl-section-values"),
+        SubSection("vpl-group-literals"),
+        Value(Some("vpl-value-boolean"), Expr::Boolean(true)),
+        Value(Some("vpl-value-number"), Expr::Uint(0)),
+        Value(Some("vpl-value-float"), Expr::Float(0.0)),
+        Value(Some("vpl-value-text"), Expr::String("hello".to_string())),
         Value(
-            Some("Math"),
+            Some("vpl-value-direction"),
+            Expr::Direction(Direction::Forward),
+        ),
+        SubSection("vpl-group-variables"),
+        Value(Some("vpl-value-variable"), Expr::Var("x".to_string())),
+        SubSection("vpl-group-operators"),
+        Value(
+            Some("vpl-value-math"),
             Expr::Binary {
                 op: Op::Add,
                 lhs: Box::new(Expr::Var("x".to_string())),
@@ -296,7 +299,7 @@ fn default_palette(allowed: Option<&HashSet<String>>, language: CodeLanguage) ->
             },
         ),
         Value(
-            Some("Compare"),
+            Some("vpl-value-compare"),
             Expr::Binary {
                 op: Op::Eq,
                 lhs: Box::new(Expr::Var("x".to_string())),
@@ -304,7 +307,7 @@ fn default_palette(allowed: Option<&HashSet<String>>, language: CodeLanguage) ->
             },
         ),
         Value(
-            Some("Logic"),
+            Some("vpl-value-logic"),
             Expr::Binary {
                 op: Op::And,
                 lhs: Box::new(Expr::Boolean(true)),
@@ -318,7 +321,7 @@ fn default_palette(allowed: Option<&HashSet<String>>, language: CodeLanguage) ->
                 exp: Box::new(Expr::Boolean(true)),
             },
         ),
-        SubSection("Functions"),
+        SubSection("vpl-group-functions"),
         Value(
             None,
             Expr::Call {
@@ -461,14 +464,14 @@ fn render_palette_panel(
                             let mut idx = 0;
                             while idx < entries.len() {
                                 match &entries[idx] {
-                                    PaletteEntry::Section(text) => {
+                                    PaletteEntry::Section(key) => {
                                         ui.add_space(10.0);
-                                        section_label(ui, text);
+                                        section_label(ui, &cx.text(key));
                                         idx += 1;
                                     }
-                                    PaletteEntry::SubSection(text) => {
+                                    PaletteEntry::SubSection(key) => {
                                         ui.add_space(4.0);
-                                        ui.label(egui::RichText::new(*text).weak().small());
+                                        ui.label(egui::RichText::new(cx.text(key)).weak().small());
                                         idx += 1;
                                     }
                                     PaletteEntry::Stmt(_) | PaletteEntry::Value(..) => {
@@ -553,7 +556,8 @@ fn render_palette_entry(
     match entry {
         PaletteEntry::Stmt(stmt) => render::palette_block(ui, stmt, block_id, blocks, cx),
         PaletteEntry::Value(caption, expr) => {
-            render::palette_expr_block(ui, *caption, expr, block_id, cx)
+            let caption = caption.map(|key| cx.text(key));
+            render::palette_expr_block(ui, caption.as_deref(), expr, block_id, cx)
         }
         PaletteEntry::Section(_) | PaletteEntry::SubSection(_) => 0.0,
     }

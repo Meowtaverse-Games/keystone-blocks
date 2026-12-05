@@ -2,6 +2,8 @@ use std::collections::HashSet;
 
 use keystone_lang::{Callee, Direction, Expr, Op, Statement, UnaryOp};
 
+use crate::text::Message;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct RhaiProgram {
     pub statements: Vec<Statement>,
@@ -266,11 +268,17 @@ struct Lexed {
     has_comments: bool,
 }
 
-fn error_at(line: usize, message: impl Into<String>) -> String {
-    format!("Line {line}: {}", message.into())
+fn code(text: impl Into<String>) -> Message {
+    Message::untranslated(text)
 }
 
-fn lex(source: &str) -> Result<Lexed, String> {
+fn error_at(line: usize, message: Message) -> Message {
+    Message::new("vpl-rhai-at-line")
+        .with("line", line)
+        .with_message("message", message)
+}
+
+fn lex(source: &str) -> Result<Lexed, Message> {
     let chars: Vec<char> = source.chars().collect();
     let mut tokens = Vec::new();
     let mut has_comments = false;
@@ -313,7 +321,9 @@ fn lex(source: &str) -> Result<Lexed, String> {
                         }
                         i += 1;
                     }
-                    (None, _) => return Err(error_at(start, "Unclosed comment.")),
+                    (None, _) => {
+                        return Err(error_at(start, Message::new("vpl-rhai-unclosed-comment")));
+                    }
                 }
             }
         } else if c.is_ascii_digit() {
@@ -333,21 +343,18 @@ fn lex(source: &str) -> Result<Lexed, String> {
                 .get(i)
                 .is_some_and(|ch| ch.is_alphanumeric() || *ch == '_')
             {
-                return Err(error_at(
-                    line,
-                    "This number format isn't supported in blocks.",
-                ));
+                return Err(error_at(line, Message::new("vpl-rhai-number-format")));
             }
             let text: String = chars[start..i].iter().collect();
             let token = if is_float {
                 Tok::Float(
                     text.parse()
-                        .map_err(|_| error_at(line, "Invalid number."))?,
+                        .map_err(|_| error_at(line, Message::new("vpl-rhai-invalid-number")))?,
                 )
             } else {
                 Tok::Int(
                     text.parse()
-                        .map_err(|_| error_at(line, "Number is too large (max 4294967295)."))?,
+                        .map_err(|_| error_at(line, Message::new("vpl-rhai-number-too-large")))?,
                 )
             };
             tokens.push((token, line));
@@ -363,24 +370,24 @@ fn lex(source: &str) -> Result<Lexed, String> {
             while i < chars.len() && chars[i] != '"' {
                 match chars[i] {
                     '\\' => {
-                        return Err(error_at(
-                            line,
-                            "Escapes (\\) in text aren't supported in blocks.",
-                        ));
+                        return Err(error_at(line, Message::new("vpl-rhai-text-escape")));
                     }
-                    '\n' => return Err(error_at(line, "Text must end on the same line.")),
+                    '\n' => return Err(error_at(line, Message::new("vpl-rhai-text-newline"))),
                     _ => i += 1,
                 }
             }
             if i == chars.len() {
-                return Err(error_at(line, "Text is missing its closing \"."));
+                return Err(error_at(line, Message::new("vpl-rhai-text-unclosed")));
             }
             tokens.push((Tok::Str(chars[start..i].iter().collect()), line));
             i += 1;
         } else {
             let rest: String = chars[i..chars.len().min(i + 2)].iter().collect();
             let Some(symbol) = SYMBOLS.iter().find(|s| rest.starts_with(**s)) else {
-                return Err(error_at(line, format!("`{c}` isn't supported in blocks.")));
+                return Err(error_at(
+                    line,
+                    Message::new("vpl-rhai-character").with("character", format!("`{c}`")),
+                ));
             };
             tokens.push((Tok::Sym(symbol), line));
             i += symbol.len();
@@ -466,7 +473,7 @@ pub fn is_rhai_variable_name(name: &str) -> bool {
         && !RHAI_KEYWORDS.contains(&name)
 }
 
-pub fn parse_rhai(source: &str) -> Result<RhaiProgram, String> {
+pub fn parse_rhai(source: &str) -> Result<RhaiProgram, Message> {
     let Lexed {
         tokens,
         has_comments,
@@ -479,7 +486,10 @@ pub fn parse_rhai(source: &str) -> Result<RhaiProgram, String> {
     };
     let statements = parser.statements()?;
     if let Some((token, line)) = parser.tokens.get(parser.pos) {
-        return Err(error_at(*line, format!("Unexpected {}.", token.describe())));
+        return Err(error_at(
+            *line,
+            Message::new("vpl-rhai-unexpected").with("found", token.describe()),
+        ));
     }
     Ok(RhaiProgram {
         statements,
@@ -510,14 +520,19 @@ impl Parser {
             .map_or(1, |(_, line)| *line)
     }
 
-    fn fail<T>(&self, message: impl Into<String>) -> Result<T, String> {
+    fn fail<T>(&self, message: Message) -> Result<T, Message> {
         Err(error_at(self.line(), message))
     }
 
-    fn unexpected<T>(&self, expected: &str) -> Result<T, String> {
+    fn unexpected<T>(&self, expected: Message) -> Result<T, Message> {
         match self.peek() {
-            Some(token) => self.fail(format!("Expected {expected}, found {}.", token.describe())),
-            None => self.fail(format!("Expected {expected}, but the code ended.")),
+            Some(token) => self.fail(
+                Message::new("vpl-rhai-expected")
+                    .with_message("expected", expected)
+                    .with("found", token.describe()),
+            ),
+            None => self
+                .fail(Message::new("vpl-rhai-expected-at-end").with_message("expected", expected)),
         }
     }
 
@@ -537,20 +552,20 @@ impl Parser {
         found
     }
 
-    fn expect_sym(&mut self, symbol: &str) -> Result<(), String> {
+    fn expect_sym(&mut self, symbol: &str) -> Result<(), Message> {
         if self.eat_sym(symbol) {
             Ok(())
         } else {
-            self.unexpected(&format!("`{symbol}`"))
+            self.unexpected(code(format!("`{symbol}`")))
         }
     }
 
-    fn expect_ident(&mut self, word: &str) -> Result<(), String> {
+    fn expect_ident(&mut self, word: &str) -> Result<(), Message> {
         if self.is_ident(word) {
             self.pos += 1;
             Ok(())
         } else {
-            self.unexpected(&format!("`{word}`"))
+            self.unexpected(code(format!("`{word}`")))
         }
     }
 
@@ -558,7 +573,7 @@ impl Parser {
         self.scopes.iter().any(|scope| scope.contains(name))
     }
 
-    fn statements(&mut self) -> Result<Vec<Statement>, String> {
+    fn statements(&mut self) -> Result<Vec<Statement>, Message> {
         let mut statements = Vec::new();
         while self.peek().is_some() && !self.is_sym("}") {
             if self.eat_sym(";") {
@@ -569,15 +584,15 @@ impl Parser {
         Ok(statements)
     }
 
-    fn end_of_simple_statement(&mut self) -> Result<(), String> {
+    fn end_of_simple_statement(&mut self) -> Result<(), Message> {
         if self.eat_sym(";") || self.peek().is_none() || self.is_sym("}") {
             Ok(())
         } else {
-            self.unexpected("`;`")
+            self.unexpected(code("`;`"))
         }
     }
 
-    fn block(&mut self) -> Result<Vec<Statement>, String> {
+    fn block(&mut self) -> Result<Vec<Statement>, Message> {
         self.expect_sym("{")?;
         self.scopes.push(HashSet::new());
         let body = self.statements();
@@ -587,18 +602,16 @@ impl Parser {
         Ok(body)
     }
 
-    fn statement(&mut self) -> Result<Statement, String> {
+    fn statement(&mut self) -> Result<Statement, Message> {
         let Some(Tok::Ident(word)) = self.peek().cloned() else {
-            return self.unexpected("a statement");
+            return self.unexpected(Message::new("vpl-rhai-a-statement"));
         };
         match word.as_str() {
             "let" => {
                 self.pos += 1;
                 let name = self.variable_name()?;
                 if self.is_visible(&name) {
-                    return self.fail(format!(
-                        "`let {name}` declares `{name}` again; blocks can only show one variable per name."
-                    ));
+                    return self.fail(Message::new("vpl-rhai-let-again").with("name", &name));
                 }
                 self.expect_sym("=")?;
                 let value = self.expr()?;
@@ -626,18 +639,16 @@ impl Parser {
                 self.pos += 1;
                 let counter = self.variable_name()?;
                 if self.is_visible(&counter) {
-                    return self.fail(format!(
-                        "`for {counter}` hides the variable `{counter}`; use another name."
-                    ));
+                    return self.fail(Message::new("vpl-rhai-for-hides").with("name", &counter));
                 }
                 self.expect_ident("in")?;
                 if self.peek() != Some(&Tok::Int(0)) {
-                    return self.fail("Only `for i in 0..N` loops can be shown as blocks.");
+                    return self.fail(Message::new("vpl-rhai-for-range"));
                 }
                 self.pos += 1;
                 self.expect_sym("..")?;
                 if self.is_sym("=") {
-                    return self.fail("Only `for i in 0..N` loops can be shown as blocks.");
+                    return self.fail(Message::new("vpl-rhai-for-range"));
                 }
                 let count = self.unary()?;
                 self.loop_counters.push(counter);
@@ -653,18 +664,19 @@ impl Parser {
             _ if self.peek_at(1) == Some(&Tok::Sym("=")) => {
                 let name = self.variable_name()?;
                 if !self.is_visible(&name) {
-                    return self.fail(format!("`{name}` is assigned before `let {name}`."));
+                    return self
+                        .fail(Message::new("vpl-rhai-assigned-before-let").with("name", &name));
                 }
                 self.expect_sym("=")?;
                 let value = self.expr()?;
                 self.end_of_simple_statement()?;
                 Ok(Statement::Let(name, value))
             }
-            _ => self.fail(format!("`{word}` can't be shown as a block.")),
+            _ => self.fail(Message::new("vpl-rhai-not-a-block").with("name", &word)),
         }
     }
 
-    fn if_rest(&mut self) -> Result<Statement, String> {
+    fn if_rest(&mut self) -> Result<Statement, Message> {
         let cond = self.expr()?;
         let body = self.block()?;
         if !self.is_ident("else") {
@@ -680,18 +692,20 @@ impl Parser {
         Ok(Statement::If(cond, body, Some(else_body)))
     }
 
-    fn variable_name(&mut self) -> Result<String, String> {
+    fn variable_name(&mut self) -> Result<String, Message> {
         match self.peek().cloned() {
             Some(Tok::Ident(name)) if is_rhai_variable_name(&name) => {
                 self.pos += 1;
                 Ok(name)
             }
-            Some(Tok::Ident(name)) => self.fail(format!("`{name}` can't be a variable name.")),
-            _ => self.unexpected("a variable name"),
+            Some(Tok::Ident(name)) => {
+                self.fail(Message::new("vpl-rhai-not-a-name").with("name", &name))
+            }
+            _ => self.unexpected(Message::new("vpl-rhai-a-variable-name")),
         }
     }
 
-    fn args(&mut self) -> Result<Vec<Expr>, String> {
+    fn args(&mut self) -> Result<Vec<Expr>, Message> {
         self.expect_sym("(")?;
         let mut args = Vec::new();
         if !self.is_sym(")") {
@@ -706,15 +720,15 @@ impl Parser {
         Ok(args)
     }
 
-    fn single_arg(&mut self, name: &str) -> Result<Expr, String> {
+    fn single_arg(&mut self, name: &str) -> Result<Expr, Message> {
         let mut args = self.args()?;
         if args.len() != 1 {
-            return self.fail(format!("`{name}` takes one value."));
+            return self.fail(Message::new("vpl-rhai-one-value").with("name", name));
         }
         Ok(args.remove(0))
     }
 
-    fn command(&mut self, name: &str) -> Result<Statement, String> {
+    fn command(&mut self, name: &str) -> Result<Statement, Message> {
         self.pos += 1;
         let shorthand = match name {
             "move_top" => Some(Direction::Up),
@@ -725,7 +739,7 @@ impl Parser {
         };
         if let Some(direction) = shorthand {
             if !self.args()?.is_empty() {
-                return self.fail(format!("`{name}` takes no values."));
+                return self.fail(Message::new("vpl-rhai-no-values").with("name", name));
             }
             return Ok(Statement::Move(Expr::Direction(direction)));
         }
@@ -738,16 +752,16 @@ impl Parser {
             "print" => Statement::Print,
             "send" => Statement::Send,
             "receive" => Statement::Receive,
-            _ => return self.fail(format!("`{name}` isn't available in blocks.")),
+            _ => return self.fail(Message::new("vpl-rhai-not-available").with("name", name)),
         };
         Ok(make(self.single_arg(name)?))
     }
 
-    fn expr(&mut self) -> Result<Expr, String> {
+    fn expr(&mut self) -> Result<Expr, Message> {
         self.binary_level(PREC_OR)
     }
 
-    fn binary_level(&mut self, level: u8) -> Result<Expr, String> {
+    fn binary_level(&mut self, level: u8) -> Result<Expr, Message> {
         let next = match level {
             PREC_OR => PREC_AND,
             PREC_AND => PREC_CMP,
@@ -766,7 +780,7 @@ impl Parser {
                 rhs: Box::new(rhs),
             };
             if level == PREC_CMP && self.binary_op(PREC_CMP).is_some() {
-                return self.fail("Put parentheses around chained comparisons.");
+                return self.fail(Message::new("vpl-rhai-chained-comparison"));
             }
         }
         Ok(lhs)
@@ -794,7 +808,7 @@ impl Parser {
         (op_info(&op).0 == level).then_some(op)
     }
 
-    fn unary(&mut self) -> Result<Expr, String> {
+    fn unary(&mut self) -> Result<Expr, Message> {
         if self.eat_sym("!") {
             return Ok(Expr::Unary {
                 op: UnaryOp::Not,
@@ -802,14 +816,14 @@ impl Parser {
             });
         }
         if self.is_sym("-") {
-            return self.fail("Negative numbers can't be shown as blocks.");
+            return self.fail(Message::new("vpl-rhai-negative-number"));
         }
         self.primary()
     }
 
-    fn primary(&mut self) -> Result<Expr, String> {
+    fn primary(&mut self) -> Result<Expr, Message> {
         let Some(token) = self.peek().cloned() else {
-            return self.unexpected("a value");
+            return self.unexpected(Message::new("vpl-rhai-a-value"));
         };
         match token {
             Tok::Int(v) => {
@@ -850,24 +864,22 @@ impl Parser {
                             .collect(),
                     }),
                     ("is_touched" | "is_empty", _) => {
-                        self.fail(format!("`{word}` got the wrong number of values."))
+                        self.fail(Message::new("vpl-rhai-wrong-value-count").with("name", &word))
                     }
-                    _ => self.fail(format!("`{word}` isn't available in blocks.")),
+                    _ => self.fail(Message::new("vpl-rhai-not-available").with("name", &word)),
                 }
             }
             Tok::Ident(_) => {
                 let name = self.variable_name()?;
                 if !self.is_visible(&name) && self.loop_counters.contains(&name) {
-                    return self.fail(format!(
-                        "Blocks can't read the loop variable `{name}`; count with a variable of your own."
-                    ));
+                    return self.fail(Message::new("vpl-rhai-loop-variable").with("name", &name));
                 }
                 if !self.is_visible(&name) {
-                    return self.fail(format!("`{name}` is used before `let {name}`."));
+                    return self.fail(Message::new("vpl-rhai-used-before-let").with("name", &name));
                 }
                 Ok(Expr::Var(name))
             }
-            other => self.fail(format!("Unexpected {}.", other.describe())),
+            other => self.fail(Message::new("vpl-rhai-unexpected").with("found", other.describe())),
         }
     }
 }
@@ -1126,7 +1138,9 @@ print("done");
 
     #[test]
     fn rejections_explain_the_problem_with_a_line_number() {
-        let err = parse_rhai("move(\"up\");\nlet x = 1;\nlet x = 2;").unwrap_err();
+        let err = parse_rhai("move(\"up\");\nlet x = 1;\nlet x = 2;")
+            .unwrap_err()
+            .to_string();
         assert!(err.starts_with("Line 3:"), "{err}");
         assert!(err.contains("let x"), "{err}");
     }
