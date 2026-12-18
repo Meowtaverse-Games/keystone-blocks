@@ -68,6 +68,14 @@ pub const ENGLISH: &[(&str, &str)] = &[
         "vpl-problem-mismatch",
         "The generated code doesn't match the blocks.",
     ),
+    (
+        "vpl-non-ascii",
+        "Line { $line }: \"{ $character }\" can only be used inside \"\" (text). Write code with half-width letters and symbols.",
+    ),
+    (
+        "vpl-non-ascii-space",
+        "Line { $line }: a full-width space can only be used inside \"\" (text). Use a half-width space instead.",
+    ),
     ("vpl-rhai-at-line", "Line { $line }: { $message }"),
     ("vpl-rhai-unclosed-comment", "Unclosed comment."),
     (

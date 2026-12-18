@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use keystone_lang::{Callee, Direction, Expr, Op, Statement, UnaryOp};
 
+use crate::code::non_ascii_message;
 use crate::text::Message;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -291,6 +292,8 @@ fn lex(source: &str) -> Result<Lexed, Message> {
         if c == '\n' {
             line += 1;
             i += 1;
+        } else if !c.is_ascii() {
+            return Err(non_ascii_message(line, c));
         } else if c.is_whitespace() {
             i += 1;
         } else if c == '/' && next == Some('/') {

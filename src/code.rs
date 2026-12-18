@@ -38,10 +38,21 @@ pub(crate) fn generate_code(statements: &[Statement], language: CodeLanguage) ->
 }
 
 pub(crate) fn format_error(err: &Error) -> Message {
-    Message::untranslated(match err {
-        Error::SyntaxError { messages } => messages.join("\n"),
-        other => format!("{other:?}"),
-    })
+    match err {
+        Error::NonAsciiOutsideString { line, character } => non_ascii_message(*line, *character),
+        Error::SyntaxError { messages } => Message::untranslated(messages.join("\n")),
+        other => Message::untranslated(format!("{other:?}")),
+    }
+}
+
+pub(crate) fn non_ascii_message(line: usize, character: char) -> Message {
+    if character == '\u{3000}' {
+        Message::new("vpl-non-ascii-space").with("line", line)
+    } else {
+        Message::new("vpl-non-ascii")
+            .with("line", line)
+            .with("character", character)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
