@@ -3562,7 +3562,7 @@ dependencies = [
 [[package]]
 name = "keystone-lang"
 version = "0.1.0"
-source = "git+https://github.com/Meowtaverse-Games/keystone-lang.git?rev=cff40a361bd6a91c5c4a3a3e335dd632aedcf043#cff40a361bd6a91c5c4a3a3e335dd632aedcf043"
+source = "git+https://github.com/Meowtaverse-Games/keystone-lang.git?rev=530810bd19f09a72ffb9ab4db68f6ef60032a851#530810bd19f09a72ffb9ab4db68f6ef60032a851"
 dependencies = [
  "chumsky",
  "rand",
